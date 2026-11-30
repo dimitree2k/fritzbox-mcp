@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -530,15 +531,22 @@ async def fritzbox_ethernet_status() -> str:
 
 @mcp.tool(annotations=_ann(read_only_hint=True))
 async def fritzbox_logs(max_entries: int = 50) -> str:
-    """Get recent Fritz!Box system event log entries.
+    """Get recent Fritz!Box system event log entries, newest first.
+
+    Each entry has date, time, group (e.g. sys, net, fon, wlan, usb) and msg.
 
     Args:
         max_entries: Maximum number of log entries to return (default 50)
     """
+    if max_entries <= 0:
+        return "[]"
     fs = _get_status()
-    log_entries = fs.get_avm_device_log()
-    # log_entries is a list of strings, newest first
-    entries = log_entries[:max_entries] if log_entries else []
+    # fritzconnection >= 1.10 returns a DeviceLog: iterable of Event objects,
+    # newest first, but not sliceable.
+    entries = [
+        {"date": e.date, "time": e.time, "group": e.group, "msg": e.msg}
+        for e in itertools.islice(fs.get_avm_device_log(), max_entries)
+    ]
     return json.dumps(entries, indent=2, ensure_ascii=False)
 
 
