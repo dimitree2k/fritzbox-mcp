@@ -88,13 +88,13 @@ FRITZBOX_PASSWORD=your_password
 
 ### Register the MCP server
 
-To keep the password out of `.env`, drop the `FRITZBOX_PASSWORD` line and store it in the OS keyring (Windows Credential Manager, macOS Keychain, Secret Service) instead. This needs the optional `keyring` extra:
+To keep the password out of `.env`, leave the `FRITZBOX_PASSWORD` line out (it is commented out in `.env.example`) and store it in the OS keyring (Windows Credential Manager, macOS Keychain, Secret Service) instead. This needs the optional `keyring` extra:
 
 ```bash
 uv run --extra keyring keyring set fritzbox-mcp your_username
 ```
 
-Then add `--extra keyring` to the server command below as well (`uv run --extra keyring --directory …`). `FRITZBOX_PASSWORD` still wins when it is set. The keyring keeps the password out of files that are easy to grep for, but any program running as your user can still ask the keyring for it, the same way the server does.
+Then add `--extra keyring` to the server command below as well (`uv run --extra keyring --directory …`). `FRITZBOX_PASSWORD` still wins when it is set. The server reads the keyring once per process, so restart it after changing the password. The keyring keeps the password out of files that are easy to grep for, but any program running as your user can still ask the keyring for it, the same way the server does. On macOS, answering the Keychain prompt with "Always Allow" grants access to the project's Python interpreter, so any script run with that interpreter can then read the password without asking; prefer "Allow".
 
 Pick your client (server command is the same everywhere):
 
@@ -134,7 +134,7 @@ ln -s /path/to/fritzbox-mcp/skills/fritzbox ~/.claude/skills/fritzbox
 ## How It Works
 
 - **stdio transport** -- the client spawns the server as a subprocess, communicates via stdin/stdout (MCP spec 2026-07-28, SDK v2 — serves old and new protocol revisions)
-- **Credentials** stay in `.env` (gitignored) or the OS keyring, never exposed to the LLM
+- **Credentials** stay in `.env` (gitignored) or the OS keyring; the password is never exposed to the LLM
 - **Lazy connection** -- connects to the Fritz!Box on first tool call, not at startup
 - **Dual API** -- TR-064 for standard operations, web UI session for security diagnostics
 - **All logging to stderr** -- stdout is reserved for MCP protocol
