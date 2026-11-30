@@ -490,6 +490,52 @@ class TestLineStats(unittest.IsolatedAsyncioTestCase):
         self.assertIn("unavailable", result["dsl_errors"]["error"])
 
 
+class TestDeviceLog(unittest.IsolatedAsyncioTestCase):
+    """fritzconnection returns a DeviceLog: iterable of events, not sliceable."""
+
+    class FakeDeviceLog:
+        def __init__(self, count):
+            self.events = [
+                type("Event", (), {
+                    "id": str(i), "group": "sys", "date": "26.10.26",
+                    "time": f"08:{i:02d}:00", "msg": f"event {i}",
+                })()
+                for i in range(count)
+            ]
+
+        def __iter__(self):
+            return iter(self.events)
+
+    class FakeStatus:
+        def __init__(self, log):
+            self.log = log
+
+        def get_avm_device_log(self):
+            return self.log
+
+    async def _logs(self, count, **kwargs):
+        server._fs = self.FakeStatus(self.FakeDeviceLog(count))
+        try:
+            return json.loads(await server.fritzbox_logs(**kwargs))
+        finally:
+            server._fs = None
+
+    async def test_limits_entries_without_slicing(self):
+        result = await self._logs(10, max_entries=3)
+        self.assertEqual(len(result), 3)
+        self.assertEqual(
+            result[0],
+            {"date": "26.10.26", "time": "08:00:00", "group": "sys", "msg": "event 0"},
+        )
+
+    async def test_returns_all_when_fewer_than_max(self):
+        self.assertEqual(len(await self._logs(2, max_entries=50)), 2)
+
+    async def test_non_positive_max_returns_empty(self):
+        self.assertEqual(await self._logs(5, max_entries=0), [])
+        self.assertEqual(await self._logs(5, max_entries=-1), [])
+
+
 class TestSwitchValidation(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_state_rejected_without_router_call(self):
         fc = _fake_fc()
