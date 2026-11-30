@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -33,6 +34,67 @@ log = logging.getLogger("fritzbox-mcp")
 # Load .env from project directory (credentials never in Claude's settings)
 load_dotenv(Path(__file__).parent / ".env")
 
+KEYRING_SERVICE = "fritzbox-mcp"
+
+
+class FritzConfigError(RuntimeError):
+    """Fritz!Box credentials are missing or cannot be read."""
+
+
+@functools.cache
+def _credentials() -> tuple[str, str, str]:
+    """Return (host, user, password), resolved once per process.
+
+    FRITZBOX_PASSWORD wins when it is set. Otherwise the password comes from
+    the OS keyring (Windows Credential Manager, macOS Keychain, Secret
+    Service), stored under service "fritzbox-mcp" and FRITZBOX_USER, so it
+    does not have to sit in .env as plain text. The keyring package is the
+    optional "keyring" extra, so it is only imported on this path.
+
+    The result is cached: the keyring call is synchronous and may show an OS
+    prompt, so it must not run again on every web-session re-login, and the
+    TR-064 and web paths must use the same password. A changed password
+    therefore needs a server restart. Failures raise and are not cached, so
+    unlocking the keyring and retrying works.
+
+    Error messages reach the LLM as tool output, so they name no user and
+    carry no keyring backend details.
+    """
+    host = os.environ.get("FRITZBOX_HOST", "192.168.178.1")
+    user = os.environ.get("FRITZBOX_USER")
+    if not user:
+        raise FritzConfigError("FRITZBOX_USER is not set")
+
+    password = os.environ.get("FRITZBOX_PASSWORD")
+    if password:
+        return host, user, password
+
+    try:
+        import keyring
+        from keyring.errors import KeyringError
+    except ImportError:
+        raise FritzConfigError(
+            "FRITZBOX_PASSWORD is not set and the keyring extra is not installed. "
+            "Set FRITZBOX_PASSWORD, or run the server with: uv run --extra keyring ..."
+        ) from None
+
+    try:
+        password = keyring.get_password(KEYRING_SERVICE, user)
+    except KeyringError as e:
+        raise FritzConfigError(
+            f"FRITZBOX_PASSWORD is not set and the OS keyring could not be read "
+            f"({type(e).__name__}). Unlock or configure the keyring, or set FRITZBOX_PASSWORD."
+        ) from None
+
+    if not password:
+        raise FritzConfigError(
+            "FRITZBOX_PASSWORD is not set and the keyring holds no password for "
+            f"service {KEYRING_SERVICE!r} and FRITZBOX_USER. Store it with: "
+            f"uv run --extra keyring keyring set {KEYRING_SERVICE} <FRITZBOX_USER>"
+        )
+    return host, user, password
+
+
 # ---------------------------------------------------------------------------
 # Fritz!Box connection (lazy singleton)
 # ---------------------------------------------------------------------------
@@ -53,9 +115,7 @@ def _xml_child_text(root: ET.Element, tag: str) -> str:
 def _get_fc() -> FritzConnection:
     global _fc
     if _fc is None:
-        host = os.environ.get("FRITZBOX_HOST", "192.168.178.1")
-        user = os.environ["FRITZBOX_USER"]
-        password = os.environ["FRITZBOX_PASSWORD"]
+        host, user, password = _credentials()
         _fc = FritzConnection(
             address=host,
             user=user,
@@ -130,8 +190,7 @@ def _get_web_session() -> tuple[requests.Session, str]:
             log.info("Cached web session check failed (%s), re-authenticating", e)
         log.info("Web session stale, re-authenticating")
 
-    user = os.environ["FRITZBOX_USER"]
-    password = os.environ["FRITZBOX_PASSWORD"]
+    _, user, password = _credentials()
 
     s = requests.Session()
     r = s.get(f"{_base_url()}/login_sid.lua?version=2", timeout=REQ_TIMEOUT)
